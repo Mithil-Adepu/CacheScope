@@ -23,10 +23,12 @@ void test_basic_hit_and_miss() {
 void test_lru_eviction_and_writeback() {
     cachescope::Cache cache({64, 64, 1, cachescope::WritePolicy::WriteBack});
     cache.access(0, cachescope::AccessType::Write);
-    cache.access(64, cachescope::AccessType::Read);
-    const auto result = cache.access(128, cachescope::AccessType::Read);
-    require(result.evicted, "third line must evict in a one-line cache");
-    require(result.wrote_back, "dirty victim must be written back");
+    const auto first_eviction = cache.access(64, cachescope::AccessType::Read);
+    require(first_eviction.evicted, "second line must evict in a one-line cache");
+    require(first_eviction.wrote_back, "dirty victim must be written back");
+    const auto second_eviction = cache.access(128, cachescope::AccessType::Read);
+    require(second_eviction.evicted, "third line must cause another eviction");
+    require(!second_eviction.wrote_back, "clean victim must not be written back");
     require(cache.stats().evictions == 2, "two evictions expected");
     require(cache.stats().writebacks == 1, "one dirty writeback expected");
 }
@@ -39,6 +41,34 @@ void test_lru_selects_least_recently_used() {
     cache.access(128, cachescope::AccessType::Read); // evicts line 1
     require(cache.access(0, cachescope::AccessType::Read).hit, "recent line should remain");
     require(!cache.access(64, cachescope::AccessType::Read).hit, "least recent line should be evicted");
+}
+
+void test_write_through_does_not_mark_dirty() {
+    cachescope::Cache cache({64, 64, 1, cachescope::WritePolicy::WriteThrough});
+    cache.access(0, cachescope::AccessType::Write);
+    const auto eviction = cache.access(64, cachescope::AccessType::Read);
+    require(eviction.evicted, "write-through line should be evicted");
+    require(!eviction.wrote_back, "write-through eviction must not trigger dirty writeback");
+    require(cache.stats().writebacks == 0, "write-through mode has no dirty writebacks");
+}
+
+void test_reset_clears_cache_and_statistics() {
+    cachescope::Cache cache({128, 64, 1, cachescope::WritePolicy::WriteBack});
+    cache.access(0, cachescope::AccessType::Read);
+    cache.access(0, cachescope::AccessType::Read);
+    cache.reset();
+    require(cache.stats().accesses() == 0, "reset must clear access counters");
+    require(!cache.access(0, cachescope::AccessType::Read).hit, "reset must invalidate cache lines");
+}
+
+void test_invalid_configuration_is_rejected() {
+    bool threw = false;
+    try {
+        cachescope::Cache invalid({100, 64, 1, cachescope::WritePolicy::WriteBack});
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    require(threw, "capacity not divisible by line size must be rejected");
 }
 
 void test_amat_and_empty_stats() {
@@ -67,6 +97,9 @@ int main() {
         test_basic_hit_and_miss();
         test_lru_eviction_and_writeback();
         test_lru_selects_least_recently_used();
+        test_write_through_does_not_mark_dirty();
+        test_reset_clears_cache_and_statistics();
+        test_invalid_configuration_is_rejected();
         test_amat_and_empty_stats();
         test_matrix_trace_order();
         std::cout << "All CacheScope tests passed.\n";
