@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cachescope/cache.hpp"
+#include "cachescope/trace.hpp"
 
 #include <cstddef>
 #include <cstdint>
