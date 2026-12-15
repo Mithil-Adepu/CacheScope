@@ -1,11 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
-project(CacheScope VERSION 1.0.0 LANGUAGES CXX)
+project(CacheScope VERSION 2.0.0 LANGUAGES CXX)
 
 option(CACHESCOPE_BUILD_TESTS "Build CacheScope tests" ON)
+option(CACHESCOPE_BUILD_HARDWARE_BENCH "Build real CPU traversal benchmark" ON)
 
 add_library(cachescope
     src/cache.cpp
     src/trace.cpp
+    src/hierarchy.cpp
 )
 target_include_directories(cachescope PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(cachescope PUBLIC cxx_std_17)
@@ -19,6 +21,11 @@ endif()
 add_executable(cachescope_cli src/main.cpp)
 target_link_libraries(cachescope_cli PRIVATE cachescope)
 set_target_properties(cachescope_cli PROPERTIES OUTPUT_NAME cachescope)
+
+if(CACHESCOPE_BUILD_HARDWARE_BENCH)
+    add_executable(cachescope_hardware_bench src/hardware_bench.cpp)
+    target_compile_features(cachescope_hardware_bench PRIVATE cxx_std_17)
+endif()
 
 if(CACHESCOPE_BUILD_TESTS)
     enable_testing()
