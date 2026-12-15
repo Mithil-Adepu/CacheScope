@@ -1,7 +1,7 @@
 #include "cachescope/hierarchy.hpp"
-#include "cachescope/trace.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 namespace cachescope {
 
@@ -32,8 +32,8 @@ void CacheHierarchy::access_level(std::size_t level, std::uint64_t address, Acce
         }
     }
 
-    // A dirty victim is propagated to the next level. At the last level it
-    // becomes a write to main memory. This models write-back, write-allocate.
+    // Dirty victims are propagated downward. The final-level writeback is
+    // counted as a DRAM write. Write-allocate is used at every cache level.
     if (result.wrote_back) {
         if (level + 1 < caches_.size()) {
             access_level(level + 1,
