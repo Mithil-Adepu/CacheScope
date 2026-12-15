@@ -16,5 +16,9 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --parallel
-      - name: Test
+      - name: Unit tests
         run: ctest --test-dir build --output-on-failure
+      - name: Simulator smoke test
+        run: ./build/cachescope 64
+      - name: Hardware benchmark smoke test
+        run: ./build/cachescope_hardware_bench 64
