@@ -24,6 +24,7 @@ set_target_properties(cachescope_cli PROPERTIES OUTPUT_NAME cachescope)
 
 if(CACHESCOPE_BUILD_HARDWARE_BENCH)
     add_executable(cachescope_hardware_bench src/hardware_bench.cpp)
+    target_link_libraries(cachescope_hardware_bench PRIVATE cachescope)
     target_compile_features(cachescope_hardware_bench PRIVATE cxx_std_17)
 endif()
 
