@@ -1,4 +1,5 @@
 #include "cachescope/cache.hpp"
+#include "cachescope/hierarchy.hpp"
 #include "cachescope/trace.hpp"
 
 #include <cmath>
@@ -24,31 +25,50 @@ void test_lru_eviction_and_writeback() {
     cachescope::Cache cache({64, 64, 1, cachescope::WritePolicy::WriteBack});
     cache.access(0, cachescope::AccessType::Write);
     const auto first_eviction = cache.access(64, cachescope::AccessType::Read);
-    require(first_eviction.evicted, "second line must evict in a one-line cache");
-    require(first_eviction.wrote_back, "dirty victim must be written back");
+    require(first_eviction.evicted && first_eviction.wrote_back, "dirty victim must be written back");
     const auto second_eviction = cache.access(128, cachescope::AccessType::Read);
-    require(second_eviction.evicted, "third line must cause another eviction");
-    require(!second_eviction.wrote_back, "clean victim must not be written back");
-    require(cache.stats().evictions == 2, "two evictions expected");
-    require(cache.stats().writebacks == 1, "one dirty writeback expected");
+    require(second_eviction.evicted && !second_eviction.wrote_back, "clean victim must not be written back");
+    require(cache.stats().evictions == 2 && cache.stats().writebacks == 1, "eviction counters incorrect");
 }
 
 void test_lru_selects_least_recently_used() {
     cachescope::Cache cache({128, 64, 2, cachescope::WritePolicy::WriteBack});
     cache.access(0, cachescope::AccessType::Read);
     cache.access(64, cachescope::AccessType::Read);
-    cache.access(0, cachescope::AccessType::Read); // line 0 becomes most recent
-    cache.access(128, cachescope::AccessType::Read); // evicts line 1
-    require(cache.access(0, cachescope::AccessType::Read).hit, "recent line should remain");
-    require(!cache.access(64, cachescope::AccessType::Read).hit, "least recent line should be evicted");
+    cache.access(0, cachescope::AccessType::Read);
+    cache.access(128, cachescope::AccessType::Read);
+    require(cache.access(0, cachescope::AccessType::Read).hit, "LRU should retain recent line");
+    require(!cache.access(64, cachescope::AccessType::Read).hit, "LRU should evict least recent line");
+}
+
+void test_fifo_ignores_recent_hits() {
+    cachescope::Cache cache({128, 64, 2, cachescope::WritePolicy::WriteBack,
+                             cachescope::ReplacementPolicy::FIFO});
+    cache.access(0, cachescope::AccessType::Read);
+    cache.access(64, cachescope::AccessType::Read);
+    cache.access(0, cachescope::AccessType::Read); // does not change FIFO age
+    cache.access(128, cachescope::AccessType::Read);
+    require(!cache.access(0, cachescope::AccessType::Read).hit, "FIFO must evict oldest inserted line");
+    require(cache.access(64, cachescope::AccessType::Read).hit, "FIFO must retain newer inserted line");
+}
+
+void test_random_policy_is_reproducible() {
+    const cachescope::CacheConfig config{256, 64, 4, cachescope::WritePolicy::WriteBack,
+                                          cachescope::ReplacementPolicy::Random, 12345};
+    cachescope::Cache first(config), second(config);
+    for (std::uint64_t address : {0, 64, 128, 192, 256, 320, 384, 448}) {
+        const auto a = first.access(address, cachescope::AccessType::Read);
+        const auto b = second.access(address, cachescope::AccessType::Read);
+        require(a.hit == b.hit && a.evicted_line_address == b.evicted_line_address,
+                "same random seed must produce identical replacement decisions");
+    }
 }
 
 void test_write_through_does_not_mark_dirty() {
     cachescope::Cache cache({64, 64, 1, cachescope::WritePolicy::WriteThrough});
     cache.access(0, cachescope::AccessType::Write);
     const auto eviction = cache.access(64, cachescope::AccessType::Read);
-    require(eviction.evicted, "write-through line should be evicted");
-    require(!eviction.wrote_back, "write-through eviction must not trigger dirty writeback");
+    require(eviction.evicted && !eviction.wrote_back, "write-through must not dirty evicted line");
     require(cache.stats().writebacks == 0, "write-through mode has no dirty writebacks");
 }
 
@@ -63,20 +83,46 @@ void test_reset_clears_cache_and_statistics() {
 
 void test_invalid_configuration_is_rejected() {
     bool threw = false;
-    try {
-        cachescope::Cache invalid({100, 64, 1, cachescope::WritePolicy::WriteBack});
-    } catch (const std::invalid_argument&) {
-        threw = true;
-    }
-    require(threw, "capacity not divisible by line size must be rejected");
+    try { cachescope::Cache invalid({100, 64, 1, cachescope::WritePolicy::WriteBack}); }
+    catch (const std::invalid_argument&) { threw = true; }
+    require(threw, "invalid cache geometry must be rejected");
+}
+
+void test_hierarchy_serves_l2_hit_without_dram_access() {
+    cachescope::HierarchyConfig config{
+        {
+            {{64, 64, 1, cachescope::WritePolicy::WriteBack}, 1.0},
+            {{128, 64, 2, cachescope::WritePolicy::WriteBack}, 8.0}
+        }, 100.0
+    };
+    cachescope::CacheHierarchy hierarchy(config);
+    hierarchy.access(0, cachescope::AccessType::Read);
+    hierarchy.access(64, cachescope::AccessType::Read);
+    hierarchy.access(0, cachescope::AccessType::Read);
+    const auto& stats = hierarchy.stats();
+    require(stats.levels[0].misses() == 3, "L1 should miss on each alternating conflict access");
+    require(stats.levels[1].hits() == 1, "L2 should serve the third access");
+    require(stats.memory_reads == 2 && stats.memory_bytes_read == 128,
+            "only two cache-line fills should reach DRAM");
+    require(std::abs(stats.average_access_latency_cycles() - (1.0 + 8.0 + 100.0 + 1.0 + 8.0 + 100.0 + 1.0 + 8.0) / 3.0) < 1e-9,
+            "hierarchy latency accumulation incorrect");
+}
+
+void test_hierarchy_reset() {
+    cachescope::HierarchyConfig config{
+        {{{64, 64, 1, cachescope::WritePolicy::WriteBack}, 1.0}}, 100.0
+    };
+    cachescope::CacheHierarchy hierarchy(config);
+    hierarchy.access(0, cachescope::AccessType::Read);
+    hierarchy.reset();
+    require(hierarchy.stats().total_accesses == 0, "hierarchy reset must clear total accesses");
+    require(hierarchy.stats().levels[0].accesses() == 0, "hierarchy reset must clear level stats");
 }
 
 void test_amat_and_empty_stats() {
     cachescope::CacheStats stats;
     require(stats.hit_rate() == 0.0, "empty hit rate must be zero");
-    stats.reads = 10;
-    stats.read_hits = 8;
-    stats.read_misses = 2;
+    stats.reads = 10; stats.read_hits = 8; stats.read_misses = 2;
     require(std::abs(stats.amat(4.0, 100.0) - 24.0) < 1e-9, "AMAT calculation incorrect");
 }
 
@@ -97,9 +143,13 @@ int main() {
         test_basic_hit_and_miss();
         test_lru_eviction_and_writeback();
         test_lru_selects_least_recently_used();
+        test_fifo_ignores_recent_hits();
+        test_random_policy_is_reproducible();
         test_write_through_does_not_mark_dirty();
         test_reset_clears_cache_and_statistics();
         test_invalid_configuration_is_rejected();
+        test_hierarchy_serves_l2_hit_without_dram_access();
+        test_hierarchy_reset();
         test_amat_and_empty_stats();
         test_matrix_trace_order();
         std::cout << "All CacheScope tests passed.\n";
